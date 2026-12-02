@@ -78,3 +78,43 @@ jobs:
               --latest
           fi
           gh release upload "$tag" dist/DeepZoom-windows.zip --clobber
+
+  macos:
+    name: Build, test and attach to release (macOS, Apple Silicon)
+    runs-on: macos-latest
+    needs: windows  # the release is created by the Windows job; this one adds its zip
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (GPU tests off; GLFW and doctest are fetched here)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDEEPZOOM_GPU_TESTS=OFF "-DDEEPZOOM_BUILD_LABEL=build ${{ github.run_number }}"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Tests that need no GPU
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Pack the zip
+        run: tools/package.sh build dist macos-arm64
+
+      - name: Unzip into an empty folder and run the packed binary
+        run: |
+          mkdir verify && cd verify
+          unzip -q ../dist/DeepZoom-macos-arm64.zip
+          cd DeepZoom
+          ./deepzoom --version
+          ./deepzoom --check --no-gpu
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeepZoom-macos-arm64
+          path: dist/DeepZoom-macos-arm64.zip
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "build-${GITHUB_RUN_NUMBER}" dist/DeepZoom-macos-arm64.zip --clobber

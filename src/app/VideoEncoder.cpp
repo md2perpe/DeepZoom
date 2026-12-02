@@ -10,6 +10,16 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <csignal>
+#include <cstring>
+extern char** environ;
 #endif
 
 namespace dz {
@@ -70,7 +80,9 @@ struct VideoEncoder::Impl {
     HANDLE stderrRead = nullptr;
     PROCESS_INFORMATION process{};
 #else
-    FILE* pipe = nullptr;
+    int stdinFd = -1;   // our write end of ffmpeg's stdin
+    int stderrFd = -1;  // our read end of ffmpeg's stdout+stderr
+    pid_t pid = -1;
 #endif
 
     bool writeAll(const std::vector<std::uint8_t>& data) {
@@ -84,7 +96,14 @@ struct VideoEncoder::Impl {
         }
         return true;
 #else
-        return std::fwrite(data.data(), 1, data.size(), pipe) == data.size();
+        size_t done = 0;
+        while (done < data.size()) {
+            const ssize_t n = ::write(stdinFd, data.data() + done, data.size() - done);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return false;  // EPIPE: ffmpeg has stopped reading
+            done += static_cast<size_t>(n);
+        }
+        return true;
 #endif
     }
 
@@ -192,13 +211,61 @@ bool VideoEncoder::start(const std::string& ffmpeg, const std::string& outFile, 
         }
     });
 #else
-    std::string cmd = "'" + ffmpeg + "'";
-    for (const std::string& a : ffmpegArguments(outFile, width, height, fps)) cmd += " '" + a + "'";
-    s.pipe = popen(cmd.c_str(), "w");
-    if (!s.pipe) {
-        error = "could not start " + ffmpeg;
+    // A dead ffmpeg must show up as a failed write, not kill us with SIGPIPE.
+    std::signal(SIGPIPE, SIG_IGN);
+
+    int inPipe[2], outPipe[2];
+    if (::pipe(inPipe) != 0) {
+        error = "could not create pipes for ffmpeg";
         return false;
     }
+    if (::pipe(outPipe) != 0) {
+        ::close(inPipe[0]);
+        ::close(inPipe[1]);
+        error = "could not create pipes for ffmpeg";
+        return false;
+    }
+    // Our ends must not leak into ffmpeg, or it would never see end-of-input.
+    ::fcntl(inPipe[1], F_SETFD, FD_CLOEXEC);
+    ::fcntl(outPipe[0], F_SETFD, FD_CLOEXEC);
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, inPipe[0], 0);
+    posix_spawn_file_actions_adddup2(&actions, outPipe[1], 1);
+    posix_spawn_file_actions_adddup2(&actions, outPipe[1], 2);
+    posix_spawn_file_actions_addclose(&actions, inPipe[0]);
+    posix_spawn_file_actions_addclose(&actions, outPipe[1]);
+
+    // No shell involved, so spaces and quotes in file names need no escaping.
+    const std::vector<std::string> args = ffmpegArguments(outFile, width, height, fps);
+    std::vector<char*> argv;
+    argv.push_back(const_cast<char*>(ffmpeg.c_str()));
+    for (const std::string& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+
+    const int rc = posix_spawnp(&s.pid, ffmpeg.c_str(), &actions, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    ::close(inPipe[0]);
+    ::close(outPipe[1]);
+    if (rc != 0) {
+        error = "could not start " + ffmpeg + " (" + std::strerror(rc) + ")";
+        ::close(inPipe[1]);
+        ::close(outPipe[0]);
+        return false;
+    }
+    s.stdinFd = inPipe[1];
+    s.stderrFd = outPipe[0];
+    s.errorReader = std::thread([&s] {
+        char buf[4096];
+        for (;;) {
+            const ssize_t n = ::read(s.stderrFd, buf, sizeof(buf));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            std::lock_guard<std::mutex> lock(s.mutex);
+            if (s.ffmpegOutput.size() < 64 * 1024) s.ffmpegOutput.append(buf, static_cast<size_t>(n));
+        }
+    });
 #endif
     s.writer = std::thread([&s] { s.writeLoop(); });
     s.started = true;
@@ -239,8 +306,12 @@ bool VideoEncoder::finish(std::string& error) {
     CloseHandle(s.process.hProcess);
     CloseHandle(s.process.hThread);
 #else
-    const int status = pclose(s.pipe);
-    exitCode = status == 0 ? 0 : 1;
+    ::close(s.stdinFd);  // end of input: ffmpeg finishes the file
+    int status = 0;
+    while (::waitpid(s.pid, &status, 0) < 0 && errno == EINTR) {}
+    exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+    s.errorReader.join();
+    ::close(s.stderrFd);
 #endif
 
     std::error_code ec;

@@ -2,15 +2,19 @@
 // Copyright (c) 2026 Tiny Moosh Games Inc. All rights reserved.
 #include "app/AppCommon.h"
 
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
 
 // Dual-GPU laptops: the NVIDIA and AMD drivers read these exported values to
@@ -49,6 +53,19 @@ std::string executableDir() {
     wchar_t buf[MAX_PATH];
     const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
     if (n > 0 && n < MAX_PATH) return std::filesystem::path(buf).parent_path().string();
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);  // fails, but reports the needed buffer size
+    std::string buf(size, '\0');
+    if (size > 0 && _NSGetExecutablePath(buf.data(), &size) == 0) {
+        std::error_code ec;
+        const auto p = std::filesystem::canonical(buf.c_str(), ec);  // resolves symlinks and "../"
+        if (!ec) return p.parent_path().string();
+    }
+#elif defined(__linux__)
+    std::error_code ec;
+    const auto p = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (!ec) return p.parent_path().string();
 #endif
     return std::filesystem::current_path().string();
 }

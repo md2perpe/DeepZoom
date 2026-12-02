@@ -90,7 +90,7 @@ use it as ground truth.
 
 ## Building
 
-Requires CMake 3.24+ and a C++20 compiler (tested with Visual Studio 2022).
+Requires CMake 3.24+ and a C++20 compiler (tested with Visual Studio 2022 and GCC 13 on Linux; CI also builds it on macOS).
 GLFW 3.4 and doctest are downloaded by CMake into `build/_deps`.
 `stb_image_write.h` is in `third_party/`.
 
@@ -105,6 +105,28 @@ next to it. The C++ runtime is linked statically, so the exe needs no Visual
 C++ Redistributable. `pwsh tools/package.ps1` packs `dist/DeepZoom-windows.zip`.
 `pwsh tools/verify_package.ps1 -Zip dist/DeepZoom-windows.zip` unzips it into
 an empty folder and runs the packed exe, the same way CI does.
+
+### macOS and Linux
+
+The same CMake project builds on macOS (Apple Silicon or Intel) and Linux. On
+macOS only the Xcode command line tools and CMake are needed
+(`xcode-select --install`, `brew install cmake ffmpeg`). On Linux install
+the GLFW build dependencies first (Debian/Ubuntu: `sudo apt install
+build-essential cmake xorg-dev libgl1-mesa-dev`; add `-DGLFW_BUILD_WAYLAND=OFF`
+below if `wayland-scanner` is not installed).
+
+```
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+The program is `build/bin/deepzoom`. `tools/package.sh` packs
+`dist/DeepZoom-<platform>.zip`. macOS ships OpenGL 3.3 core (up to 4.1), which
+is all the program needs; Apple has deprecated OpenGL but still includes it.
+A binary downloaded from the internet carries the quarantine flag; run
+`xattr -d com.apple.quarantine deepzoom` once (the binary is ad-hoc signed,
+not notarised). Dual-GPU hints are Windows-only; `--gpu` has no effect elsewhere.
 
 ## Running
 

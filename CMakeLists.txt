@@ -18,6 +18,9 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 include(cmake/Deps.cmake)
 
+# std::thread needs -pthread on Linux; a no-op on Windows and macOS.
+find_package(Threads REQUIRED)
+
 # Warnings, and strict IEEE floating point: the double-double arithmetic
 # depends on every add and multiply being rounded exactly once, so no
 # fast-math and no automatic FMA contraction.
@@ -48,6 +51,7 @@ add_library(deepzoom_core STATIC
 )
 target_include_directories(deepzoom_core PUBLIC src)
 target_include_directories(deepzoom_core SYSTEM PRIVATE third_party/stb)
+target_link_libraries(deepzoom_core PUBLIC Threads::Threads)
 target_compile_definitions(deepzoom_core PUBLIC
     DEEPZOOM_VERSION="${PROJECT_VERSION}"
     DEEPZOOM_BUILD_LABEL="${DEEPZOOM_BUILD_LABEL}")
@@ -68,6 +72,7 @@ add_custom_command(
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedShaders.cmake
     DEPENDS ${DEEPZOOM_SHADERS} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedShaders.cmake
     COMMENT "Embedding shaders"
+    VERBATIM  # the shader list is ;-separated: without this, Makefile/Ninja generators pass it to the shell
 )
 
 # ---------------------------------------------------------------------------

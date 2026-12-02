@@ -34,7 +34,8 @@ bool GpuInfo::looksIntegrated() const {
         return false;
     return r.find("intel") != std::string::npos || r.find("uhd") != std::string::npos ||
            r.find("iris") != std::string::npos || r.find("vega") != std::string::npos ||
-           r.find("radeon(tm) graphics") != std::string::npos || r.find("llvmpipe") != std::string::npos;
+           r.find("radeon(tm) graphics") != std::string::npos || r.find("llvmpipe") != std::string::npos ||
+           r.find("apple") != std::string::npos;  // Apple Silicon: one chip, shared memory
 }
 
 std::string GpuInfo::summary() const {
